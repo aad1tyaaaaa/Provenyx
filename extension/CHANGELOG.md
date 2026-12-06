@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.7
 
 - Make automatic scans quiet: skip lockfile writes that don't change dependencies, offer **Always Send for This Workspace** so later changes don't re-prompt, show progress in the status bar, and only notify when a scan has findings.
 
