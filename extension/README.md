@@ -46,7 +46,7 @@ Scan history in the web dashboard:
 | --- | --- | --- |
 | `provenyx.apiBaseUrl` | `https://devknights.onrender.com` | Provenyx API. Lockfiles are only sent here after confirmation. |
 | `provenyx.dashboardUrl` | `https://provenyx.vercel.app` | URL opened by **Open Dashboard** and by clicking findings. |
-| `provenyx.autoScanEnabled` | `true` | Scan supported lockfiles across all workspace folders when a project opens or a lockfile is created or changes. |
+| `provenyx.autoScanEnabled` | `true` | Scan supported lockfiles across all workspace folders when a project opens or a lockfile is created or changes. Unchanged dependencies are skipped and you are only notified when there are findings. |
 
 ### Supported dependency files
 

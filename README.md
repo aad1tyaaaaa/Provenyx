@@ -140,7 +140,7 @@ Every answer comes with its evidence, and Provenyx is explicit about what it doe
 - **Findings sidebar.** Shows the project, backend connection, last scan status, and findings sorted by severity and priority. Tooltips include the explanation, confidence, priority and dependency path.
 - **Provenyx: Open Dashboard.** Opens the dashboard, or the exact scan or finding when you click a sidebar item.
 - **Provenyx: Check Backend Connection.**
-- **Automatic lockfile watcher** (`provenyx.autoScanEnabled`, on by default). Creation or changes start one debounced scan flow, which still asks for consent before sending anything.
+- **Automatic lockfile watcher** (`provenyx.autoScanEnabled`, on by default). Creation or changes start one debounced, quiet scan: writes that don't change dependencies are skipped, consent is asked once per change unless you choose **Always Send for This Workspace**, and a notification appears only when the scan has findings.
 - Handles an offline backend, timeouts and missing lockfiles without crashing. No telemetry.
 
 ### Web dashboard
@@ -261,7 +261,7 @@ The registry runs on a **local Hardhat development chain only**. No public netwo
 ## Safety and privacy principles
 
 - **Never executes scanned code.** No `npm install`, no lifecycle scripts, no package code. Lockfiles are treated as data. One test fixture even contains a fake install script to show that nothing runs it.
-- **Never uploads without consent.** Each scan is confirmed, the destination URL is shown, and only selected dependency data plus an optional adjacent package manifest is sent. Source code is never uploaded.
+- **Never uploads without consent.** Each scan is confirmed (or covered by an explicit **Always Send for This Workspace** choice for automatic scans), the destination URL is shown, and only selected dependency data plus an optional adjacent package manifest is sent. Source code is never uploaded.
 - **Never invents results.** No fake findings, metrics or risk scores. When metadata is missing, it is shown as unknown.
 - **Limits AI disclosure.** Optional Gemini ranking receives generated finding summaries only and falls back to deterministic scores.
 - **Interprets results honestly.** A missing blockchain record is not evidence of malice, and a matching hash is not proof of safety.

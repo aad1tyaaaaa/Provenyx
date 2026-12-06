@@ -68,10 +68,11 @@ export async function activate(context: vscode.ExtensionContext) {
   await migrateLegacyApiUrl(context);
   void warnAboutLegacyExtension();
   const tree = new FindingsTreeProvider();
+  const autoScan = { workspaceState: context.workspaceState };
 
   const scanExistingLockfiles = async (folder?: vscode.WorkspaceFolder) => {
     if (!vscode.workspace.getConfiguration('provenyx').get<boolean>('autoScanEnabled', true)) return;
-    for (const lockfile of await findLockfiles(folder)) await scanDependencies(tree, lockfile);
+    for (const lockfile of await findLockfiles(folder)) await scanDependencies(tree, lockfile, autoScan);
   };
 
   const checkBackend = async (notify: boolean) => {
@@ -102,7 +103,7 @@ export async function activate(context: vscode.ExtensionContext) {
     ),
     vscode.commands.registerCommand('provenyx.checkBackend', () => checkBackend(true)),
     vscode.commands.registerCommand('provenyx.signIn', () => requireGitHubSession()),
-    createLockfileWatcher((uri) => void scanDependencies(tree, uri)),
+    createLockfileWatcher((uri) => void scanDependencies(tree, uri, autoScan)),
     vscode.workspace.onDidChangeWorkspaceFolders((event) => {
       tree.refresh();
       for (const folder of event.added) void scanExistingLockfiles(folder);

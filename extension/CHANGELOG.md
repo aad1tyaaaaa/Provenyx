@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Make automatic scans quiet: skip lockfile writes that don't change dependencies, offer **Always Send for This Workspace** so later changes don't re-prompt, show progress in the status bar, and only notify when a scan has findings.
+
 ## 0.1.6
 
 - Add local dependency adapters for npm, pnpm, Yarn, Bun, Composer, Pipenv, requirements files, Go modules, Cargo, Maven, Gradle, NuGet, Bundler, Pub, and Swift Package Manager.
