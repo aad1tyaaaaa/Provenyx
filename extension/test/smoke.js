@@ -103,6 +103,7 @@ async function runChecks() {
   const originalInfo = vscode.window.showInformationMessage;
   let consentShown = 0;
   let consentChoice;
+  const toasts = [];
   vscode.window.showInformationMessage = (message, ...rest) => {
     const opts = rest[0];
     if (opts && typeof opts === 'object' && opts.modal) {
@@ -110,6 +111,7 @@ async function runChecks() {
       assert.match(opts.detail, /No source files are uploaded/);
       return Promise.resolve(consentChoice);
     }
+    toasts.push(message);
     return Promise.resolve(undefined);
   };
 
@@ -597,17 +599,49 @@ sdks: {dart: ">=3.5.0 <4.0.0"}
     const consentBeforeWatcher = consentShown;
     const lockPath = lockfiles[0].fsPath;
     const original = fs.readFileSync(lockPath, 'utf8');
-    for (let i = 0; i < 3; i++) {
+    const withName = (name) => JSON.stringify({ ...JSON.parse(original), name }, null, 2);
+    const settle = () => new Promise((r) => setTimeout(r, 3500)); // > 1.5 s debounce
+    try {
+      for (let i = 0; i < 3; i++) {
+        fs.writeFileSync(lockPath, withName('watcher-a'));
+        await new Promise((r) => setTimeout(r, 150));
+      }
+      await settle();
+      assert.strictEqual(consentShown, consentBeforeWatcher + 1, 'watcher must start one consent-gated scan');
+      assert.strictEqual(api.posts ?? 0, 0, 'declining automatic scan consent must not send the lockfile');
+
+      // Unchanged dependency content must not prompt again, even after a decline.
+      fs.writeFileSync(lockPath, withName('watcher-a') + '\n');
+      await settle();
+      assert.strictEqual(consentShown, consentBeforeWatcher + 1, 'unchanged dependencies must not re-prompt');
+
+      // "Always Send" scans quietly: no progress/accepted toasts, only a findings notification.
+      consentChoice = 'Always Send for This Workspace';
+      toasts.length = 0;
+      fs.writeFileSync(lockPath, withName('watcher-b'));
+      await settle();
+      assert.strictEqual(consentShown, consentBeforeWatcher + 2);
+      assert.strictEqual(api.posts, 1, 'approved automatic scan must send the lockfile');
+      assert.strictEqual(tree.lastScan.kind, 'complete');
+      assert.deepStrictEqual(toasts, ['Provenyx: 1 finding(s) to review.'], 'automatic scans may only notify about findings');
+
+      // Later changes need no consent; unchanged rewrites are skipped entirely.
+      consentChoice = undefined;
+      fs.writeFileSync(lockPath, withName('watcher-b') + '\n');
+      await settle();
+      assert.strictEqual(api.posts, 1, 'unchanged dependencies must not be re-scanned');
+      fs.writeFileSync(lockPath, withName('watcher-c'));
+      await settle();
+      assert.strictEqual(consentShown, consentBeforeWatcher + 2, '"Always Send" must not prompt again');
+      assert.strictEqual(api.posts, 2);
+
+      await vscode.workspace.getConfiguration('provenyx').update('autoScanEnabled', false, vscode.ConfigurationTarget.Global);
+      fs.writeFileSync(lockPath, withName('watcher-d'));
+      await new Promise((r) => setTimeout(r, 2000));
+      assert.strictEqual(api.posts, 2, 'watcher must stay silent when autoScanEnabled is off');
+    } finally {
       fs.writeFileSync(lockPath, original);
-      await new Promise((r) => setTimeout(r, 150));
     }
-    await new Promise((r) => setTimeout(r, 3500)); // > 1.5 s debounce
-    assert.strictEqual(consentShown, consentBeforeWatcher + 1, 'watcher must start one consent-gated scan');
-    assert.strictEqual(api.posts ?? 0, 0, 'declining automatic scan consent must not send the lockfile');
-    await vscode.workspace.getConfiguration('provenyx').update('autoScanEnabled', false, vscode.ConfigurationTarget.Global);
-    fs.writeFileSync(lockPath, original);
-    await new Promise((r) => setTimeout(r, 2000));
-    assert.strictEqual(consentShown, consentBeforeWatcher + 1, 'watcher must stay silent when autoScanEnabled is off');
     await vscode.workspace.getConfiguration('provenyx').update('autoScanEnabled', undefined, vscode.ConfigurationTarget.Global);
     api.close();
 

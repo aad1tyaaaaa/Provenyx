@@ -151,7 +151,7 @@
         "provenyx.autoScanEnabled": {
           "type": "boolean",
           "default": true,
-          "markdownDescription": "When a supported dependency lockfile is found, created, or changed, start the scan flow automatically. You are still asked to confirm before anything is sent to the API."
+          "markdownDescription": "When a supported dependency lockfile is found, created, or changed, scan it automatically. You are asked before anything is sent unless you chose **Always Send for This Workspace**. Writes that don't change dependencies are skipped, and you are only notified when a scan has findings."
         }
       }
     }

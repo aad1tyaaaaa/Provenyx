@@ -1,8 +1,9 @@
+import { createHash } from 'node:crypto';
 import * as vscode from 'vscode';
 import type { FindingsTreeProvider } from '../providers/findingsTreeProvider';
 import type { Finding } from '../types';
 import { ApiError, apiBaseUrl, checkHealth, getFindings, getScan, submitScan } from '../services/apiClient';
-import { requireGitHubSession } from '../services/githubAuth';
+import { githubSession, requireGitHubSession } from '../services/githubAuth';
 import { openDashboard, scanPath } from '../utils/dashboard';
 import { showApiError } from '../utils/errors';
 import { findLockfiles, projectName, readLockfile } from '../utils/workspace';
@@ -10,18 +11,30 @@ import { findLockfiles, projectName, readLockfile } from '../utils/workspace';
 const CLIENT = 'vscode-extension/0.1.6';
 const POLL_INTERVAL_MS = 2_000;
 const POLL_LIMIT_MS = 120_000;
+const AUTO_SCAN_CONSENT_KEY = 'provenyx.autoScanConsent';
+const SEND_CHOICE = 'Send to Provenyx API';
+const ALWAYS_SEND_CHOICE = 'Always Send for This Workspace';
+
+/** Dependency content last sent (or declined) per lockfile, so unchanged rewrites never re-prompt or re-scan. */
+const lastHandledContent = new Map<string, string>();
+
+/** Set for scans started by the lockfile watcher or on project open, which must stay quiet unless there are findings. */
+export interface AutoScanOptions {
+  workspaceState: vscode.Memento;
+}
 
 /**
  * Reads a supported dependency lockfile and, after explicit confirmation, sends it to the Provenyx API.
  * Never installs or executes anything from the scanned project.
  */
-export async function scanDependencies(tree: FindingsTreeProvider, target?: vscode.Uri): Promise<void> {
+export async function scanDependencies(tree: FindingsTreeProvider, target?: vscode.Uri, auto?: AutoScanOptions): Promise<void> {
   if (!vscode.workspace.workspaceFolders?.length) {
-    void vscode.window.showWarningMessage('Provenyx: Open a project folder to scan its dependencies.');
+    if (!auto) void vscode.window.showWarningMessage('Provenyx: Open a project folder to scan its dependencies.');
     return;
   }
 
-  const session = await requireGitHubSession();
+  // Automatic scans never prompt for sign-in; the user can run the scan command for that.
+  const session = auto ? await Promise.resolve(githubSession(false)).catch(() => undefined) : await requireGitHubSession();
   if (!session) return;
 
   const uri = target ?? (await pickLockfile());
@@ -32,33 +45,48 @@ export async function scanDependencies(tree: FindingsTreeProvider, target?: vsco
   try {
     lockfile = await readLockfile(uri);
   } catch (err) {
-    void vscode.window.showErrorMessage(`Provenyx: ${(err as Error).message}`);
+    if (!auto) void vscode.window.showErrorMessage(`Provenyx: ${(err as Error).message}`);
     return;
   }
 
-  const base = apiBaseUrl();
-  const send = 'Send to Provenyx API';
-  const choice = await vscode.window.showInformationMessage(
-    `Provenyx found ${relPath}.`,
-    {
-      modal: true,
-      detail:
-        `Send dependency data from ${relPath} to ${base}?\n\n` +
-        'No source files are uploaded and no packages are installed or executed.',
-    },
-    send,
-  );
-  if (choice !== send) return;
+  const key = uri.toString();
+  const contentHash = createHash('sha256').update(JSON.stringify(lockfile)).digest('hex');
+  if (auto && lastHandledContent.get(key) === contentHash) return;
+
+  if (!(auto && auto.workspaceState.get<boolean>(AUTO_SCAN_CONSENT_KEY))) {
+    const base = apiBaseUrl();
+    const choices = auto ? [SEND_CHOICE, ALWAYS_SEND_CHOICE] : [SEND_CHOICE];
+    const choice = await vscode.window.showInformationMessage(
+      `Provenyx found ${relPath}.`,
+      {
+        modal: true,
+        detail:
+          `Send dependency data from ${relPath} to ${base}?\n\n` +
+          'No source files are uploaded and no packages are installed or executed.' +
+          (auto ? '\n\nChoose "Always Send" to scan future dependency changes in this workspace without asking.' : ''),
+      },
+      ...choices,
+    );
+    if (choice === ALWAYS_SEND_CHOICE && auto) {
+      await auto.workspaceState.update(AUTO_SCAN_CONSENT_KEY, true);
+    } else if (choice !== SEND_CHOICE) {
+      // Don't ask again for the same dependency content after a decline.
+      if (auto) lastHandledContent.set(key, contentHash);
+      return;
+    }
+  }
 
   const scanId = await vscode.window.withProgress(
-    { location: vscode.ProgressLocation.Notification, title: 'Provenyx: Submitting lockfile…' },
+    auto
+      ? { location: vscode.ProgressLocation.Window, title: 'Provenyx: Scanning dependencies' }
+      : { location: vscode.ProgressLocation.Notification, title: 'Provenyx: Submitting lockfile…' },
     async () => {
       try {
         await checkHealth();
         tree.setBackend('connected');
       } catch (err) {
         tree.setBackend('unreachable');
-        fail(tree, err);
+        fail(tree, err, undefined, !auto);
         return undefined;
       }
       try {
@@ -66,26 +94,29 @@ export async function scanDependencies(tree: FindingsTreeProvider, target?: vsco
           { lockfile, project_name: lockfile.name ?? projectName(), client: CLIENT },
           session.accessToken,
         );
+        lastHandledContent.set(key, contentHash);
         tree.setLastScan({ kind: 'in-progress', scanId: res.scan_id, status: 'accepted', message: res.message, at: new Date() });
-        void vscode.window.showInformationMessage(`Provenyx: ${res.message}`, 'Open in Dashboard').then((pick) => {
-          if (pick) void openDashboard(scanPath(res.scan_id));
-        });
+        if (!auto) {
+          void vscode.window.showInformationMessage(`Provenyx: ${res.message}`, 'Open in Dashboard').then((pick) => {
+            if (pick) void openDashboard(scanPath(res.scan_id));
+          });
+        }
         return res.scan_id;
       } catch (err) {
-        fail(tree, err);
+        fail(tree, err, undefined, !auto);
         return undefined;
       }
     },
   );
 
-  if (scanId) await followScan(tree, scanId, session.accessToken);
+  if (scanId) await followScan(tree, scanId, session.accessToken, !auto);
 }
 
 /**
  * Polls the scan until it completes or fails, then loads findings.
  * Stops quietly if the API does not provide scan status yet, or if a newer scan replaced this one.
  */
-async function followScan(tree: FindingsTreeProvider, scanId: string, accessToken: string): Promise<void> {
+async function followScan(tree: FindingsTreeProvider, scanId: string, accessToken: string, notifyErrors: boolean): Promise<void> {
   const isCurrent = () => {
     const s = tree.lastScan;
     return s.kind === 'in-progress' && s.scanId === scanId;
@@ -102,7 +133,7 @@ async function followScan(tree: FindingsTreeProvider, scanId: string, accessToke
     if (!scan || !isCurrent()) return;
 
     if (scan.status === 'failed') {
-      fail(tree, new ApiError(scan.error ?? 'The scan failed.'), scanId);
+      fail(tree, new ApiError(scan.error ?? 'The scan failed.'), scanId, notifyErrors);
       return;
     }
     if (scan.status === 'complete') {
@@ -142,8 +173,8 @@ async function pickLockfile(): Promise<vscode.Uri | undefined> {
   return picked?.uri;
 }
 
-function fail(tree: FindingsTreeProvider, err: unknown, scanId?: string): void {
+function fail(tree: FindingsTreeProvider, err: unknown, scanId: string | undefined, notify: boolean): void {
   const message = err instanceof ApiError ? err.message : 'Unexpected error while contacting the Provenyx API.';
   tree.setLastScan({ kind: 'failed', scanId, message, at: new Date() });
-  void showApiError(err);
+  if (notify) void showApiError(err);
 }
